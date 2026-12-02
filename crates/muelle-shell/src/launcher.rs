@@ -12,6 +12,7 @@ use windows::{
         Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
         System::{
             Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetErrorMode},
+            Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW},
             Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION},
         },
         UI::{
@@ -447,11 +448,40 @@ fn keep_under(flyout: HWND, (center, top): (i32, i32)) {
 pub fn reveal(path: &str) -> Result<(), LaunchError> {
     let program = crate::browser_profiles::program(path);
     let path = program.as_deref().unwrap_or(path);
-    shell_execute(
-        w!("open"),
-        "explorer.exe",
-        Some(&format!("/select,\"{path}\"")),
-    )
+    let handler = default_folder_handler().unwrap_or_else(|| "explorer.exe".to_string());
+    shell_execute(w!("open"), &handler, Some(&format!("/select,\"{path}\"")))
+}
+
+/// The program folder windows currently open through (`HKCU\Software\Classes\Folder\shell\open\command`'s
+/// exe), when something other than Explorer has taken that over (e.g. rustyfiles as the default file
+/// manager) and understands Explorer's own `/select,<path>` syntax. `None` when nothing has, or the
+/// value can't be read — callers fall back to `explorer.exe`.
+fn default_folder_handler() -> Option<String> {
+    let mut buffer = [0u16; 520];
+    let mut bytes = size_of_val(&buffer) as u32;
+    // SAFETY: `buffer` and `bytes` describe a valid buffer.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!(r"Software\Classes\Folder\shell\open\command"),
+            PCWSTR::null(),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buffer.as_mut_ptr().cast()),
+            Some(&mut bytes),
+        )
+    };
+    read.ok().ok()?;
+    let len = (bytes as usize / 2).saturating_sub(1);
+    let command = String::from_utf16_lossy(&buffer[..len]);
+    let command = command.trim();
+    let exe = match command.strip_prefix('"') {
+        Some(rest) => rest.split('"').next()?,
+        None => command.split(' ').next()?,
+    };
+    // Explorer itself is also registered this way on a clean system; only take over for something else.
+    (!exe.is_empty() && !exe.eq_ignore_ascii_case("explorer.exe") && !exe.to_lowercase().ends_with(r"\explorer.exe"))
+        .then(|| exe.to_string())
 }
 
 /// Asks the windows to close, as the close button does; each app can prompt
