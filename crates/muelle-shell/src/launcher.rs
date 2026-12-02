@@ -12,7 +12,7 @@ use windows::{
         Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
         System::{
             Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SEM_NOOPENFILEERRORBOX, SetErrorMode},
-            Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW},
+            Registry::{HKEY_CLASSES_ROOT, RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegGetValueW},
             Threading::{OpenProcess, OpenProcessToken, PROCESS_QUERY_LIMITED_INFORMATION},
         },
         UI::{
@@ -452,20 +452,22 @@ pub fn reveal(path: &str) -> Result<(), LaunchError> {
     shell_execute(w!("open"), &handler, Some(&format!("/select,\"{path}\"")))
 }
 
-/// The program folder windows currently open through (`HKCU\Software\Classes\Folder\shell\open\command`'s
-/// exe), when something other than Explorer has taken that over (e.g. rustyfiles as the default file
-/// manager) and understands Explorer's own `/select,<path>` syntax. `None` when nothing has, or the
-/// value can't be read — callers fall back to `explorer.exe`.
+/// The program folder windows currently open through (`Folder\shell\open\command`'s exe, read from
+/// `HKEY_CLASSES_ROOT` so a per-user registration (`HKCU`) and a per-machine one (`HKLM`) are both seen,
+/// the same merged view the shell itself resolves against), when something other than Explorer has taken
+/// that over (e.g. rustyfiles as the default file manager) and understands Explorer's own `/select,<path>`
+/// syntax. `None` when nothing has, or the value can't be read — callers fall back to `explorer.exe`.
 fn default_folder_handler() -> Option<String> {
     let mut buffer = [0u16; 520];
     let mut bytes = size_of_val(&buffer) as u32;
-    // SAFETY: `buffer` and `bytes` describe a valid buffer.
+    // SAFETY: `buffer` and `bytes` describe a valid buffer. `RRF_RT_REG_EXPAND_SZ` also accepts (and
+    // expands) a command stored as `REG_EXPAND_SZ`, e.g. one using `%LOCALAPPDATA%`.
     let read = unsafe {
         RegGetValueW(
-            HKEY_CURRENT_USER,
-            w!(r"Software\Classes\Folder\shell\open\command"),
+            HKEY_CLASSES_ROOT,
+            w!(r"Folder\shell\open\command"),
             PCWSTR::null(),
-            RRF_RT_REG_SZ,
+            RRF_RT_REG_SZ | RRF_RT_REG_EXPAND_SZ,
             None,
             Some(buffer.as_mut_ptr().cast()),
             Some(&mut bytes),
